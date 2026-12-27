@@ -1,5 +1,5 @@
 #!/bin/bash
-## bootstrap a fresh debian host. safe to run again.
+## bootstrap a fresh debian, fedora, rhel or arch host. safe to run again.
 ##
 ## usage: bootstrap.sh HOST
 ## HOST must log in as root, or as a user with passwordless sudo.
@@ -47,11 +47,33 @@ test_ssh(){
 	"${SSH[@]}" -n "$HOST" exit || bail "SSH connection to $HOST failed."
 }
 
+#install_packages NAME...
+#
+#runs on the host. does nothing if every package is already installed
+install_packages(){
+	if command -v apt-get >/dev/null; then
+		dpkg -s "$@" >/dev/null 2>&1 && return
+		apt-get update
+		DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
+	elif command -v dnf >/dev/null; then
+		rpm -q --whatprovides "$@" >/dev/null 2>&1 && return
+		dnf install -y "$@"
+	elif command -v pacman >/dev/null; then
+		pacman -T "$@" >/dev/null && return
+		#arch doesn't support partial upgrades, so this upgrades everything
+		pacman -Syu --needed --noconfirm "$@"
+	else
+		echo "no supported package manager (apt-get, dnf, pacman)" >&2
+		return 1
+	fi
+}
+
 ## ansible
 
 bootstrap_ansible(){
 	echo "bootstrapping ansible..."
 	[ -f "$ANSIBLE_KEY" ] || ssh-keygen -t ed25519 -C ansible -f "$ANSIBLE_KEY"
+	on_host install_packages sudo python3 || bail "package install failed on $HOST."
 	on_host setup_ansible "$(< "$ANSIBLE_KEY.pub")" || bail "ansible setup failed on $HOST."
 	test_ansible
 }
@@ -62,11 +84,6 @@ bootstrap_ansible(){
 setup_ansible(){
 	local ssh_dir=/opt/ansible/.ssh
 
-	dpkg -s sudo python3 >/dev/null 2>&1 || {
-		apt-get update
-		DEBIAN_FRONTEND=noninteractive apt-get install -y sudo python3
-	}
-
 	id ansible >/dev/null 2>&1 || useradd -rm -d /opt/ansible -s /bin/bash ansible
 
 	install -d -o ansible -g ansible -m 700 "$ssh_dir"
@@ -74,6 +91,11 @@ setup_ansible(){
 	grep -qxF "$1" "$ssh_dir/authorized_keys" || echo "$1" >> "$ssh_dir/authorized_keys"
 	chown ansible:ansible "$ssh_dir/authorized_keys"
 	chmod 600 "$ssh_dir/authorized_keys"
+
+	#selinux (fedora, rhel) doesn't treat /opt/ansible as a home directory
+	if command -v selinuxenabled >/dev/null && selinuxenabled; then
+		chcon -R -t ssh_home_t "$ssh_dir"
+	fi
 
 	echo 'ansible ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/ansible
 	chmod 440 /etc/sudoers.d/ansible
