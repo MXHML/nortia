@@ -1,0 +1,38 @@
+#!/bin/bash
+## scan outgoing commits for secrets and internal addresses before they leave this machine.
+##
+## enable once per clone: git config core.hooksPath scripts/hooks
+## git runs this as: pre-push REMOTE URL, with one line per ref on stdin.
+## rules are in .gitleaks.toml
+
+set -euo pipefail
+
+remote="$1"
+root="$(git rev-parse --show-toplevel)"
+scan=(--config "$root/.gitleaks.toml" --redact --no-banner --verbose)
+
+#fail closed, or a machine without gitleaks would push unscanned
+if ! command -v gitleaks >/dev/null; then
+	echo "pre-push: gitleaks is not installed, refusing to push." >&2
+	exit 1
+fi
+
+failed=0
+while read -r local_ref local_sha _ _; do
+	#an all-zero hash means the ref is being deleted, so nothing is sent
+	[[ "$local_sha" =~ ^0+$ ]] && continue
+
+	#every new commit, since a secret that was added and later removed still gets pushed
+	gitleaks git "${scan[@]}" --log-opts="$local_sha --not --remotes=$remote" "$root" >&2 || failed=1
+
+	#gitleaks only reads diffs, so scan the commit messages too
+	git log --format='%H%n%B' "$local_sha" --not "--remotes=$remote" \
+		| gitleaks stdin "${scan[@]}" >&2 || failed=1
+
+	((failed == 0)) || echo "pre-push: problem found in $local_ref." >&2
+done
+
+if ((failed)); then
+	echo "pre-push: push blocked. remove it from the commits themselves, not in a new commit on top." >&2
+	exit 1
+fi
