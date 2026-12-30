@@ -1,0 +1,9 @@
+---
+- name: Check that hosts are up and reachable
+  hosts: all
+  gather_facts: false
+  tasks:
+    # Retries until Ansible can log in and run Python on the host.
+    - name: Wait for the host to respond
+      ansible.builtin.wait_for_connection:
+        timeout: 60
