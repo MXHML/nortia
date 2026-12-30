@@ -1,15 +1,17 @@
 #!/bin/bash
-## bootstrap a fresh debian, fedora, rhel or arch host. safe to run again.
+## bootstrap fresh debian, fedora, rhel or arch hosts. safe to run again.
 ##
-## usage: bootstrap.sh HOST
+## usage: bootstrap.sh [-f KEY_DIR] HOST
+##        bootstrap.sh [-f KEY_DIR] {HOST1,HOST2,...}
+## keys are saved as KEY_DIR/HOST-ansible. KEY_DIR defaults to ~/.ssh
 ## HOST must log in as root, or as a user with passwordless sudo.
 ##
 ## to bootstrap something new, write a bootstrap_NAME function and call it in main.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
-
-ANSIBLE_KEY="$HOME/.ssh/ansible"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
 
 #share one connection, so a password or passphrase is only asked for once
 SSH=(ssh -o ConnectTimeout=5 -o ControlMaster=auto -o ControlPersist=30 -o "ControlPath=$HOME/.ssh/bootstrap-%C")
@@ -26,7 +28,7 @@ bail(){
 		EX_CODE="$1"
 		MSG="$2"
 	fi
-	printf '(%s)[%s] %b bailing!\n' "$0" "${FUNCNAME[1]}" "${MSG}"
+	LOG_CALLER="${FUNCNAME[1]}" log error "$MSG bailing!"
 	exit "${EX_CODE}"
 }
 
@@ -35,6 +37,8 @@ bail(){
 #run a function from this script on HOST as root.
 #only FUNCTION is sent, so it can't use other functions or variables from here
 on_host(){
+	#single quotes are intentional: $(id -u) has to expand on the host
+	# shellcheck disable=SC2016
 	"${SSH[@]}" -T "$HOST" 'if [ "$(id -u)" = 0 ]; then bash -s; else sudo -n bash -s; fi' <<- EOF
 		set -euo pipefail
 		$(declare -f "$1")
@@ -43,7 +47,7 @@ on_host(){
 }
 
 test_ssh(){
-	echo "testing SSH connection to $HOST..."
+	log info "testing SSH connection to $HOST..."
 	"${SSH[@]}" -n "$HOST" exit || bail "SSH connection to $HOST failed."
 }
 
@@ -71,8 +75,8 @@ install_packages(){
 ## ansible
 
 bootstrap_ansible(){
-	echo "bootstrapping ansible..."
-	[ -f "$ANSIBLE_KEY" ] || ssh-keygen -t ed25519 -C ansible -f "$ANSIBLE_KEY"
+	log info "bootstrapping ansible..."
+	[ -f "$ANSIBLE_KEY" ] || ssh-keygen -t ed25519 -C ansible -f "$ANSIBLE_KEY" -N ""
 	on_host install_packages sudo python3 || bail "package install failed on $HOST."
 	on_host setup_ansible "$(< "$ANSIBLE_KEY.pub")" || bail "ansible setup failed on $HOST."
 	test_ansible
@@ -107,9 +111,38 @@ test_ansible(){
 }
 
 main(){
-	(($# == 1)) || bail "usage: $0 HOST"
-	HOST="$1"
-	test_ssh
-	bootstrap_ansible
-	echo "$HOST is ready."
+	local opt key_dir="$HOME/.ssh" usage="usage: $0 [-f KEY_DIR] HOST | {HOST1,HOST2,...}"
+	while getopts f: opt; do
+		case "$opt" in
+			f) key_dir="$OPTARG" ;;
+			*) bail "$usage" ;;
+		esac
+	done
+	shift $((OPTIND - 1))
+
+	(($# > 0)) || bail "$usage"
+	[ -d "$key_dir" ] || bail "$key_dir is not a directory."
+
+	#the shell expands {foo,bar} into separate arguments
+	local rc passed=() failed=()
+	for HOST in "$@"; do
+		ANSIBLE_KEY="${key_dir%/}/${HOST#*@}-ansible"
+		#subshell, so a failed host doesn't stop the rest.
+		#not "if (...)" or "(...) ||", which would turn off set -e inside it
+		set +e
+		(set -e; test_ssh; bootstrap_ansible)
+		rc=$?
+		set -e
+		if ((rc == 0)); then
+			passed+=("$HOST")
+			log ok "$HOST is ready."
+		else
+			failed+=("$HOST")
+			log error "$HOST failed (exit $rc)."
+		fi
+	done
+
+	printf '\nSummary:\nPASS: %i %s\nFAIL: %i %s\n' \
+		"${#passed[@]}" "${passed[*]}" "${#failed[@]}" "${failed[*]}"
+	((${#failed[@]} == 0))
 }; main "$@"
