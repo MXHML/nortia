@@ -1,0 +1,2 @@
+# Holds internal and VPN addresses, which must stay out of this public repo.
+/inventory/host_vars/
