@@ -1,0 +1,29 @@
+---
+# Saves the current files and starts a timer that restores them in 5 minutes.
+# These tasks report no change because disarm.yml removes everything they add.
+
+# Fails if the directory exists, because a rollback is then still pending.
+- name: Create the rollback directory
+  ansible.builtin.command: mkdir -m 0700 /run/nortia-rollback
+  changed_when: false
+
+- name: Save the current files
+  ansible.builtin.shell: "[ ! -e {{ item }} ] || cp {{ item }} /run/nortia-rollback/"
+  loop: "{{ proxmox_hardening_rollback_files }}"
+  changed_when: false
+
+- name: Copy the rollback script
+  ansible.builtin.copy:
+    src: "{{ proxmox_hardening_rollback_script }}"
+    dest: /run/nortia-rollback/rollback.sh
+    owner: root
+    group: root
+    mode: "0700"
+  when: not ansible_check_mode
+  changed_when: false
+
+- name: Start the rollback timer
+  ansible.builtin.command: >-
+    systemd-run --unit=nortia-rollback --on-active=5min --timer-property=AccuracySec=1s
+    /bin/sh /run/nortia-rollback/rollback.sh
+  changed_when: false

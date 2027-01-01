@@ -1,0 +1,12 @@
+---
+# Tags: sysctl, rpcbind, ssh, firewall.
+# Needs the two network variables described in roles/proxmox_hardening/README.md.
+- name: Harden the Proxmox VE nodes
+  hosts: pve_hosts
+  # One node at a time, and no further nodes after the first failure.
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: false
+  become: true
+  roles:
+    - role: proxmox_hardening

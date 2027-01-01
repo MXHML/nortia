@@ -1,0 +1,25 @@
+---
+# Fails with no output once rpcbind is stopped, which also means nothing uses it.
+- name: List the services registered with rpcbind
+  ansible.builtin.command: rpcinfo -p
+  register: proxmox_hardening_rpcinfo
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check that only rpcbind itself is registered
+  ansible.builtin.assert:
+    that: >-
+      proxmox_hardening_rpcinfo.stdout_lines[1:] | map('split') | map('first')
+      | difference(['100000']) | length == 0
+    fail_msg: "Something uses rpcbind: {{ proxmox_hardening_rpcinfo.stdout }}"
+
+# The socket goes first, because it would start the service again.
+- name: Stop and disable rpcbind
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+  loop:
+    - rpcbind.socket
+    - rpcbind.service

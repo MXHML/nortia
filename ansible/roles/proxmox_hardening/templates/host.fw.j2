@@ -1,0 +1,25 @@
+# Managed by Ansible (roles/proxmox_hardening).
+# Inbound traffic that matches no rule is dropped. Proxmox itself also allows the
+# local network (VLAN 2) to reach SSH, the web UI, VNC (5900-5999), SPICE (3128)
+# and migration (60000-60050).
+
+[OPTIONS]
+
+enable: 1
+
+[RULES]
+
+# The untrusted network comes first, so a forged source address can't match below.
+IN DROP -i vmbr0
+
+# SSH and web UI
+IN ACCEPT -i vmbr0.2 -source {{ proxmox_hardening_management_network }} -p tcp -dport 22
+IN ACCEPT -i vmbr0.2 -source {{ proxmox_hardening_management_network }} -p tcp -dport 8006
+
+# Corosync links 0 and 1. The built-in Corosync rule misses port 5406.
+IN ACCEPT -i corosync -source {{ proxmox_hardening_cluster_network }} -p udp -dport 5405
+IN ACCEPT -i vmbr0.2 -source {{ proxmox_hardening_management_network }} -p udp -dport 5406
+
+# Ceph monitors, then managers and OSDs
+IN ACCEPT -i vmbr0.2 -source {{ proxmox_hardening_management_network }} -p tcp -dport 3300,6789,6800:7568
+IN ACCEPT -i corosync -source {{ proxmox_hardening_cluster_network }} -p tcp -dport 3300,6789,6800:7568

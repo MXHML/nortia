@@ -1,0 +1,28 @@
+---
+- name: Close the current SSH connection
+  ansible.builtin.meta: reset_connection
+
+- name: Open a new SSH connection
+  ansible.builtin.wait_for_connection:
+    timeout: 60
+
+- name: Check that the cluster is quorate
+  ansible.builtin.command: pvecm status
+  register: proxmox_hardening_quorum
+  until: proxmox_hardening_quorum.stdout is search('Quorate:\s+Yes')
+  retries: 6
+  delay: 5
+  changed_when: false
+  check_mode: false
+
+# Two links to every other node.
+- name: Check that both Corosync links are connected
+  ansible.builtin.command: corosync-cfgtool -s
+  register: proxmox_hardening_links
+  until: >-
+    proxmox_hardening_links.stdout | regex_findall(':\s+connected') | length
+    == 2 * (groups['pve_hosts'] | length - 1)
+  retries: 6
+  delay: 5
+  changed_when: false
+  check_mode: false
