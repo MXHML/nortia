@@ -1,0 +1,55 @@
+---
+- name: Check the node before changing SSH
+  ansible.builtin.import_tasks: verify.yml
+
+- name: Arm the SSH rollback
+  ansible.builtin.import_tasks: arm.yml
+  vars:
+    proxmox_hardening_rollback_script: rollback-ssh.sh
+    proxmox_hardening_rollback_files:
+      - /etc/ssh/sshd_config.d/00-nortia.conf
+      - /etc/ssh/sshd_config.d/01-nortia-pve.conf
+
+- name: Install the SSH baseline
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../config/sshd/00-nortia.conf"
+    dest: /etc/ssh/sshd_config.d/00-nortia.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload SSH
+
+- name: Install the exception for cluster nodes
+  ansible.builtin.template:
+    src: 01-nortia-pve.conf.j2
+    dest: /etc/ssh/sshd_config.d/01-nortia-pve.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload SSH
+
+- name: Validate the whole SSH configuration
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+
+- name: Reload SSH now if it changed
+  ansible.builtin.meta: flush_handlers
+
+- name: Check the node after changing SSH
+  ansible.builtin.import_tasks: verify.yml
+
+# The same options Proxmox uses, see PVE/SSHInfo.pm.
+- name: Check that the other nodes can still log in as root
+  ansible.builtin.command: >-
+    ssh -o BatchMode=yes -o ConnectTimeout=10
+    -o HostKeyAlias={{ inventory_hostname_short }}
+    -o UserKnownHostsFile=/etc/pve/nodes/{{ inventory_hostname_short }}/ssh_known_hosts
+    -o GlobalKnownHostsFile=none
+    root@{{ ansible_host }} true
+  delegate_to: "{{ item }}"
+  loop: "{{ groups['pve_hosts'] | difference([inventory_hostname]) }}"
+  changed_when: false
+  check_mode: false
+
+- name: Disarm the SSH rollback
+  ansible.builtin.import_tasks: disarm.yml

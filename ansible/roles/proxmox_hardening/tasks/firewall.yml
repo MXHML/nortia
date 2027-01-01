@@ -1,0 +1,90 @@
+---
+# cluster.fw switches the firewall on for every node at once, and a node whose
+# host.fw has no "enable" option counts as enabled. So before cluster.fw is
+# switched on, every other node gets "enable: 0", and each node then gets its
+# real host.fw in its own turn.
+
+- name: Check the node before changing the firewall
+  ansible.builtin.import_tasks: verify.yml
+
+- name: Arm the firewall rollback
+  ansible.builtin.import_tasks: arm.yml
+  vars:
+    proxmox_hardening_rollback_script: rollback-firewall.sh
+    proxmox_hardening_rollback_files:
+      - /etc/pve/local/host.fw
+      - /etc/pve/firewall/cluster.fw
+
+# Ansible can update files in /etc/pve but not create them, because /etc/pve
+# refuses its chmod. Proxmox treats an empty file like a missing one.
+- name: Create missing firewall files
+  ansible.builtin.command:
+    cmd: "touch {{ item }}"
+    creates: "{{ item }}"
+  loop: >-
+    {{ groups['pve_hosts'] | map('extract', hostvars, 'inventory_hostname_short')
+    | map('regex_replace', '^(.*)$', '/etc/pve/nodes/\1/host.fw')
+    | list + ['/etc/pve/firewall/cluster.fw'] }}
+
+- name: Install the firewall rules for this node
+  ansible.builtin.template:
+    src: host.fw.j2
+    dest: "/etc/pve/nodes/{{ inventory_hostname_short }}/host.fw"
+    owner: root
+    group: www-data
+    mode: "0640"
+
+- name: Check whether the cluster firewall is already on
+  ansible.builtin.command: "grep -qsx 'enable: 1' /etc/pve/firewall/cluster.fw"
+  register: proxmox_hardening_cluster_fw
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Keep the firewall off on the other nodes until their turn
+  ansible.builtin.copy:
+    content: |
+      [OPTIONS]
+
+      enable: 0
+    dest: "/etc/pve/nodes/{{ hostvars[item].inventory_hostname_short }}/host.fw"
+    owner: root
+    group: www-data
+    mode: "0640"
+  loop: "{{ groups['pve_hosts'] | difference([inventory_hostname]) }}"
+  when: proxmox_hardening_cluster_fw.rc != 0
+
+- name: Switch on the cluster firewall
+  ansible.builtin.copy:
+    content: |
+      [OPTIONS]
+
+      enable: 1
+      policy_in: DROP
+      policy_out: ACCEPT
+    dest: /etc/pve/firewall/cluster.fw
+    owner: root
+    group: www-data
+    mode: "0640"
+  when: proxmox_hardening_cluster_fw.rc != 0
+
+# The firewall service reads its files every 10 seconds.
+- name: Wait until the new rules are loaded
+  ansible.builtin.command: pve-firewall status
+  register: proxmox_hardening_fw_status
+  until: "proxmox_hardening_fw_status.stdout == 'Status: enabled/running'"
+  retries: 12
+  delay: 5
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Give Corosync time to notice a blocked link
+  ansible.builtin.pause:
+    seconds: 15
+  when: not ansible_check_mode
+
+- name: Check the node after changing the firewall
+  ansible.builtin.import_tasks: verify.yml
+
+- name: Disarm the firewall rollback
+  ansible.builtin.import_tasks: disarm.yml

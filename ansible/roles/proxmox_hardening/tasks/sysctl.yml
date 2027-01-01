@@ -1,0 +1,13 @@
+---
+- name: Install the kernel settings
+  ansible.builtin.copy:
+    src: 90-nortia.conf
+    dest: /etc/sysctl.d/90-nortia.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Load the kernel settings
+
+# Not left to the end of the play, where an earlier failure would skip it.
+- name: Load the kernel settings now if they changed
+  ansible.builtin.meta: flush_handlers

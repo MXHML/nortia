@@ -1,0 +1,16 @@
+---
+- name: Apply kernel settings
+  ansible.builtin.import_tasks: sysctl.yml
+  tags: sysctl
+
+- name: Disable rpcbind
+  ansible.builtin.import_tasks: rpcbind.yml
+  tags: rpcbind
+
+- name: Harden SSH
+  ansible.builtin.import_tasks: ssh.yml
+  tags: ssh
+
+- name: Enable the Proxmox firewall
+  ansible.builtin.import_tasks: firewall.yml
+  tags: firewall

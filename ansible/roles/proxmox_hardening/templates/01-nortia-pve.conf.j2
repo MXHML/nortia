@@ -1,0 +1,7 @@
+# Managed by Ansible (roles/proxmox_hardening). Adds to 00-nortia.conf.
+
+# Proxmox uses root SSH between nodes. Live migration forwards Unix sockets over
+# it, which sshd also refuses when AllowTcpForwarding is off.
+Match User root Address {{ groups['pve_hosts'] | map('extract', hostvars, 'ansible_host') | join(',') }}
+    PermitRootLogin prohibit-password
+    AllowTcpForwarding local
